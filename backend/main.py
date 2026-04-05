@@ -673,6 +673,10 @@ def create_social_insurance(insurance: SocialInsuranceCreate, db: Session = Depe
     db.add(db_insurance)
     db.commit()
     db.refresh(db_insurance)
+    
+    # 自动更新薪资记录的社保扣款
+    update_salary_from_social_insurance(db, insurance.employee_id, insurance.year_month)
+    
     return db_insurance
 
 @app.get("/social-insurances")
@@ -730,7 +734,53 @@ def update_social_insurance(insurance_id: int, insurance: SocialInsuranceCreate,
         setattr(db_insurance, key, value)
     db.commit()
     db.refresh(db_insurance)
+    
+    # 自动更新薪资记录的社保扣款
+    update_salary_from_social_insurance(db, insurance.employee_id, insurance.year_month)
+    
     return db_insurance
+
+def update_salary_from_social_insurance(db: Session, employee_id: int, year_month: str):
+    """
+    根据社保数据自动更新薪资记录的社保扣款
+    """
+    # 查找对应的社保记录
+    insurance = db.query(SocialInsurance).filter(
+        SocialInsurance.employee_id == employee_id,
+        SocialInsurance.year_month == year_month
+    ).first()
+    
+    if not insurance:
+        return
+    
+    # 查找对应的薪资记录
+    salary = db.query(Salary).filter(
+        Salary.employee_id == employee_id,
+        Salary.year_month == year_month
+    ).first()
+    
+    if not salary:
+        return
+    
+    # 更新薪资记录的社保扣款（个人缴纳部分）
+    salary.social_insurance = insurance.person_total
+    
+    # 重新计算个税
+    salary.tax = calculate_tax(
+        salary.gross_salary, 
+        salary.social_insurance, 
+        salary.housing_fund
+    )
+    
+    # 重新计算实发工资
+    salary.net_salary = (
+        salary.gross_salary - 
+        salary.social_insurance - 
+        salary.housing_fund - 
+        salary.tax
+    )
+    
+    db.commit()
 
 @app.delete("/social-insurances/{insurance_id}")
 def delete_social_insurance(insurance_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
@@ -754,6 +804,10 @@ def create_housing_fund(fund: HousingFundCreate, db: Session = Depends(get_db), 
     db.add(db_fund)
     db.commit()
     db.refresh(db_fund)
+    
+    # 自动更新薪资记录的公积金扣款
+    update_salary_from_housing_fund(db, fund.employee_id, fund.year_month)
+    
     return db_fund
 
 @app.get("/housing-funds")
@@ -797,7 +851,53 @@ def update_housing_fund(fund_id: int, fund: HousingFundCreate, db: Session = Dep
         setattr(db_fund, key, value)
     db.commit()
     db.refresh(db_fund)
+    
+    # 自动更新薪资记录的公积金扣款
+    update_salary_from_housing_fund(db, fund.employee_id, fund.year_month)
+    
     return db_fund
+
+def update_salary_from_housing_fund(db: Session, employee_id: int, year_month: str):
+    """
+    根据公积金数据自动更新薪资记录的公积金扣款
+    """
+    # 查找对应的公积金记录
+    fund = db.query(HousingFund).filter(
+        HousingFund.employee_id == employee_id,
+        HousingFund.year_month == year_month
+    ).first()
+    
+    if not fund:
+        return
+    
+    # 查找对应的薪资记录
+    salary = db.query(Salary).filter(
+        Salary.employee_id == employee_id,
+        Salary.year_month == year_month
+    ).first()
+    
+    if not salary:
+        return
+    
+    # 更新薪资记录的公积金扣款（个人缴纳部分）
+    salary.housing_fund = fund.person
+    
+    # 重新计算个税
+    salary.tax = calculate_tax(
+        salary.gross_salary, 
+        salary.social_insurance, 
+        salary.housing_fund
+    )
+    
+    # 重新计算实发工资
+    salary.net_salary = (
+        salary.gross_salary - 
+        salary.social_insurance - 
+        salary.housing_fund - 
+        salary.tax
+    )
+    
+    db.commit()
 
 @app.delete("/housing-funds/{fund_id}")
 def delete_housing_fund(fund_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
