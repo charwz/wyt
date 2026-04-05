@@ -38,10 +38,11 @@ try:
     # 检查是否已有管理员账号
     admin_user = db.query(User).filter(User.username == "admin").first()
     if not admin_user:
-        # 创建默认管理员账号
+        # 创建默认管理员账号，使用加密密码
+        hashed_password = pwd_context.hash("admin123")
         admin_user = User(
             username="admin",
-            password="admin123",  # 明文密码，实际生产环境应使用哈希
+            password=hashed_password,
             role="admin"
         )
         db.add(admin_user)
@@ -105,14 +106,43 @@ def format_employee_response(employee):
 
 # JWT 辅助函数
 def verify_password(plain_password, hashed_password):
-    """验证密码"""
-    # 暂时直接比较明文密码
-    return plain_password == hashed_password
+    """验证密码 - 使用 bcrypt 加密验证"""
+    return pwd_context.verify(plain_password, hashed_password)
 
 def get_password_hash(password):
-    """获取密码哈希值"""
-    # 暂时直接返回明文密码
-    return password
+    """获取密码哈希值 - 使用 bcrypt 加密"""
+    return pwd_context.hash(password)
+
+def calculate_tax(gross_salary, social_insurance, housing_fund):
+    """
+    计算个人所得税（基于2024年个税起征点5000元）
+    """
+    # 起征点
+    threshold = 5000
+    
+    # 应纳税所得额 = 应发工资 - 社保 - 公积金 - 起征点
+    taxable_income = gross_salary - social_insurance - housing_fund - threshold
+    
+    if taxable_income <= 0:
+        return 0
+    
+    # 个税税率表（2024年）
+    if taxable_income <= 3000:
+        tax = taxable_income * 0.03
+    elif taxable_income <= 12000:
+        tax = taxable_income * 0.10 - 210
+    elif taxable_income <= 25000:
+        tax = taxable_income * 0.20 - 1410
+    elif taxable_income <= 35000:
+        tax = taxable_income * 0.25 - 2660
+    elif taxable_income <= 55000:
+        tax = taxable_income * 0.30 - 4410
+    elif taxable_income <= 80000:
+        tax = taxable_income * 0.35 - 7160
+    else:
+        tax = taxable_income * 0.45 - 15160
+    
+    return round(tax, 2)
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     """创建访问令牌"""
@@ -377,13 +407,17 @@ def create_salary(salary: SalaryCreate, db: Session = Depends(get_db), current_u
              + salary.full_attendance_bonus + salary.allowance + salary.other 
              - salary.absence_deduction - salary.leave_deduction)
     
+    # 自动计算个税（如果用户没有手动输入或输入为0）
+    tax = salary.tax if salary.tax > 0 else calculate_tax(gross, salary.social_insurance, salary.housing_fund)
+    
     # 计算实发工资
-    net = gross - salary.social_insurance - salary.housing_fund - salary.tax
+    net = gross - salary.social_insurance - salary.housing_fund - tax
     
     db_salary = Salary(
         **salary.model_dump(),
         gross_salary=gross,
-        net_salary=net
+        net_salary=net,
+        tax=tax
     )
     db.add(db_salary)
     db.commit()
@@ -403,6 +437,58 @@ def get_salary(salary_id: int, db: Session = Depends(get_db), current_user: User
     if not salary:
         raise HTTPException(status_code=404, detail="薪资记录不存在")
     return salary
+
+@app.put("/salaries/{salary_id}", response_model=SalaryResponse)
+def update_salary(salary_id: int, salary: SalaryCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+    """更新薪资记录"""
+    db_salary = db.query(Salary).filter(Salary.id == salary_id).first()
+    if not db_salary:
+        raise HTTPException(status_code=404, detail="薪资记录不存在")
+    
+    # 计算应发工资
+    gross = (salary.base_salary + salary.post_salary + salary.performance + salary.commission 
+             + salary.full_attendance_bonus + salary.allowance + salary.other 
+             - salary.absence_deduction - salary.leave_deduction)
+    
+    # 自动计算个税（如果用户没有手动输入或输入为0）
+    tax = salary.tax if salary.tax > 0 else calculate_tax(gross, salary.social_insurance, salary.housing_fund)
+    
+    # 计算实发工资
+    net = gross - salary.social_insurance - salary.housing_fund - tax
+    
+    # 更新所有字段
+    db_salary.employee_id = salary.employee_id
+    db_salary.year_month = salary.year_month
+    db_salary.base_salary = salary.base_salary
+    db_salary.post_salary = salary.post_salary
+    db_salary.performance = salary.performance
+    db_salary.commission = salary.commission
+    db_salary.full_attendance_bonus = salary.full_attendance_bonus
+    db_salary.allowance = salary.allowance
+    db_salary.other = salary.other
+    db_salary.absence_days = salary.absence_days
+    db_salary.absence_deduction = salary.absence_deduction
+    db_salary.leave_days = salary.leave_days
+    db_salary.leave_deduction = salary.leave_deduction
+    db_salary.social_insurance = salary.social_insurance
+    db_salary.housing_fund = salary.housing_fund
+    db_salary.tax = tax
+    db_salary.gross_salary = gross
+    db_salary.net_salary = net
+    
+    db.commit()
+    db.refresh(db_salary)
+    return db_salary
+
+@app.delete("/salaries/{salary_id}")
+def delete_salary(salary_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
+    """删除薪资记录"""
+    salary = db.query(Salary).filter(Salary.id == salary_id).first()
+    if not salary:
+        raise HTTPException(status_code=404, detail="薪资记录不存在")
+    db.delete(salary)
+    db.commit()
+    return {"message": "删除成功"}
 
 # 薪资汇总
 @app.get("/salaries/summary/{year_month}")

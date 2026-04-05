@@ -25,6 +25,34 @@ export const Salaries = defineComponent({
         const totalHousing = computed(() => props.salaries.reduce((sum, s) => sum + (s.housing_fund || 0), 0));
         const totalNet = computed(() => props.salaries.reduce((sum, s) => sum + (s.net_salary || 0), 0));
         
+        // 前端自动计算应发工资
+        const calculatedGross = computed(() => {
+            const s = salaryForm.value;
+            return (
+                Number(s.base_salary || 0) + 
+                Number(s.post_salary || 0) + 
+                Number(s.performance || 0) + 
+                Number(s.commission || 0) + 
+                Number(s.full_attendance_bonus || 0) + 
+                Number(s.allowance || 0) + 
+                Number(s.other || 0) - 
+                Number(s.absence_deduction || 0) - 
+                Number(s.leave_deduction || 0)
+            ).toFixed(2);
+        });
+        
+        // 前端自动计算实发工资
+        const calculatedNet = computed(() => {
+            const gross = parseFloat(calculatedGross.value) || 0;
+            const s = salaryForm.value;
+            return (
+                gross - 
+                Number(s.social_insurance || 0) - 
+                Number(s.housing_fund || 0) - 
+                Number(s.tax || 0)
+            ).toFixed(2);
+        });
+        
         const showSalaryDialog = (sal = null) => {
             editingSalary.value = sal;
             salaryForm.value = sal ? {...sal} : {
@@ -41,7 +69,8 @@ export const Salaries = defineComponent({
             const emp = props.employees.find(e => e.id === empId);
             if (emp) {
                 salaryForm.value.base_salary = emp.base_salary || 0;
-                salaryForm.value.post_salary = emp.post_salary || 0;
+                // 注意：Employee 模型没有 post_salary 字段，所以不自动填充
+                salaryForm.value.post_salary = 0;
             }
         };
         
@@ -126,7 +155,9 @@ export const Salaries = defineComponent({
             onEmployeeChange,
             saveSalary,
             months,
-            exportToExcel
+            exportToExcel,
+            calculatedGross,
+            calculatedNet
         };
     },
     template: `
