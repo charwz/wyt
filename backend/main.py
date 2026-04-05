@@ -527,6 +527,10 @@ def create_attendance(attendance: AttendanceCreate, db: Session = Depends(get_db
     db.add(db_attendance)
     db.commit()
     db.refresh(db_attendance)
+    
+    # 自动更新薪资记录的考勤扣款
+    update_salary_from_attendance(db, attendance.employee_id, attendance.year_month)
+    
     return db_attendance
 
 @app.get("/attendances")
@@ -568,7 +572,78 @@ def update_attendance(attendance_id: int, attendance: AttendanceCreate, db: Sess
         setattr(db_attendance, key, value)
     db.commit()
     db.refresh(db_attendance)
+    
+    # 自动更新薪资记录的考勤扣款
+    update_salary_from_attendance(db, attendance.employee_id, attendance.year_month)
+    
     return db_attendance
+
+def update_salary_from_attendance(db: Session, employee_id: int, year_month: str):
+    """
+    根据考勤数据自动更新薪资记录的考勤扣款
+    """
+    # 查找对应的考勤记录
+    attendance = db.query(Attendance).filter(
+        Attendance.employee_id == employee_id,
+        Attendance.year_month == year_month
+    ).first()
+    
+    if not attendance:
+        return
+    
+    # 查找对应的薪资记录
+    salary = db.query(Salary).filter(
+        Salary.employee_id == employee_id,
+        Salary.year_month == year_month
+    ).first()
+    
+    if not salary:
+        return
+    
+    # 获取员工基本工资（用于计算扣款）
+    employee = db.query(Employee).filter(Employee.id == employee_id).first()
+    base_salary = employee.base_salary if employee else salary.base_salary
+    
+    # 计算日工资（按21.75天计算）
+    daily_wage = base_salary / 21.75 if base_salary > 0 else 0
+    
+    # 根据考勤数据计算扣款
+    # 旷工扣款：旷工天数 × 日工资
+    absence_deduction = round(attendance.absent_days * daily_wage, 2)
+    
+    # 请假扣款：请假天数 × 日工资
+    leave_deduction = round(attendance.leave_days * daily_wage, 2)
+    
+    # 更新薪资记录的扣款和考勤天数
+    salary.absence_days = attendance.absent_days
+    salary.absence_deduction = absence_deduction
+    salary.leave_days = attendance.leave_days
+    salary.leave_deduction = leave_deduction
+    
+    # 重新计算应发工资
+    salary.gross_salary = (
+        salary.base_salary + salary.post_salary + salary.performance + 
+        salary.commission + salary.full_attendance_bonus + 
+        salary.allowance + salary.other - 
+        absence_deduction - leave_deduction
+    )
+    
+    # 重新计算个税
+    salary.tax = calculate_tax(
+        salary.gross_salary, 
+        salary.social_insurance, 
+        salary.housing_fund
+    )
+    
+    # 重新计算实发工资
+    salary.net_salary = (
+        salary.gross_salary - 
+        salary.social_insurance - 
+        salary.housing_fund - 
+        salary.tax
+    )
+    
+    db.commit()
 
 @app.delete("/attendances/{attendance_id}")
 def delete_attendance(attendance_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_user)):
